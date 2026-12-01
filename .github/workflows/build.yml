@@ -1,0 +1,85 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Desktop tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libsdl1.2-dev libsdl-ttf2.0-dev libcurl4-openssl-dev ffmpeg
+
+      - name: Run end-to-end tests
+        run: make test
+
+  build:
+    name: Miyoo Mini Plus build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore cross toolchain
+        id: toolchain
+        uses: actions/cache@v6
+        with:
+          path: toolchain/miyoomini-toolchain
+          key: toolchain-${{ runner.os }}-${{ hashFiles('scripts/get-toolchain.sh') }}
+
+      - name: Download cross toolchain
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: sh scripts/get-toolchain.sh
+
+      - name: Build and package
+        run: make package
+
+      - name: Upload full install zip
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/Podcasts-MiyooMiniPlus.zip
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload update zip
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/Podcasts-update.zip
+          archive: false
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Podcasts-*
+          path: dist
+          merge-multiple: true
+
+      - name: Attach zips to a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          find dist -name '*.zip' -print0 |
+            xargs -0 -r gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
