@@ -1,0 +1,6 @@
+{
+"label":"Podcasts",
+"icon":"/mnt/SDCARD/App/Podcasts/icon.png",
+"launch":"launch.sh",
+"description":"gpodder podcast player"
+}
