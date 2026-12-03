@@ -29,7 +29,8 @@ configurable.
 - Reopens on your last episode, paused where you left it
 - Stream while saving, background downloads with resume, cancel and delete
 - Seek, skip, 5-minute jumps, resume position, speed 0.8x-2x with pitch kept
-- Sleep timer, auto-play next, screen off while playing
+- Sleep timer, auto-play next, screen off while playing, with a lower CPU clock and
+  no automatic syncs to save battery
 - gpodder sync of subscriptions, positions and played state; offline queue
 
 ## Build
@@ -53,6 +54,18 @@ add `-u $(id -u):$(id -g)` to avoid that.
 
 If you already have the toolchain: `make TC=/path/to/miyoomini-toolchain`.
 The compiler binaries are x86-64, so ARM hosts need Option A.
+
+### Option C: GitHub Actions
+Push the project to a GitHub repository with this folder as its root, including
+`libs/` and `.github/`. `.github/workflows/build.yml` runs on pushes to `main`,
+pull requests, `v*` tags and manually (**Actions > Build > Run workflow**).
+
+- Runs the desktop tests and, as a separate job, the ARM build.
+- Download `Podcasts-MiyooMiniPlus.zip` or `Podcasts-update.zip` from the
+  **Artifacts** section of the run.
+- A tag such as `git tag v1.1 && git push origin v1.1` also publishes a release
+  with both zips, once tests and build pass.
+- The first run downloads the toolchain; later runs reuse the cache.
 
 ### Output
 `build/Podcasts-MiyooMiniPlus.zip` (new install) and
@@ -103,6 +116,7 @@ Before first use:
 | `auto_delete_played` | 0 | Delete a download when it finishes |
 | `verify_tls` | 1 | 0 disables certificate checks (self-signed servers; unsafe elsewhere) |
 | `rotate` | 0 | Rotate the picture 180 degrees |
+| `screen_off_mhz` | 600 | CPU clock while playing at 1.0x with the screen off; 0 = never change it |
 
 Once you change auto-play or rotation in the menu, `data/prefs` overrides the
 `config.ini` values for those two.
@@ -138,9 +152,11 @@ libcurl 7.85 or newer is required. In Docker, use `make test` the same way as
 screen and audio behaviour on the handheld still need checking there.
 
 `make test` starts `test/mock.py`, then drives the app through a script and
-checks resume, skip, pause, uploaded actions and deletion. Script commands
+checks resume, skip, pause, uploaded actions, deletion, the Archive and the power saving (stand-ins for
+`cpuclock`, set with `PP_CPUCLOCK`, `PP_GOVERNOR`, `PP_CPUSTATE`, `PP_SYNC_SECONDS`). Script commands
 (see `test/hooks.inc`, read from the file named by `PP_SCRIPT`):
 `wait MS`, `key NAME` (up down left right a b x y l1 r1 l2 r2 start menu),
+`screen on|off`,
 `shot FILE.bmp`, `info LABEL`.
 
 ## Project layout
@@ -152,6 +168,7 @@ checks resume, skip, pause, uploaded actions and deletion. Script commands
     src/net.c        HTTP (libcurl) and the download worker
     src/gpodder.c    gpodder API client and sync worker
     src/player.c     MP3 decode, seek index, speed control, audio output
+    src/power.c      CPU clock while the screen is off (Onion's cpuclock)
     third_party/     minimp3, cJSON, curl 8.1 headers
     libs/            prebuilt ARM libraries to link against
     assets/          files copied into the app folder
@@ -221,6 +238,28 @@ Position is saved about every 15 s; actions upload after a pause or episode
 change. Auto-play picks the next newer downloaded, unplayed episode of the same
 show, otherwise the newest from any show.
 
+## Power saving
+With the screen off and audio playing:
+- The backlight is switched off and the picture is no longer drawn; the main
+  loop runs every 120 ms instead of 25 ms.
+- The decoder keeps four seconds of audio ready and sleeps until two seconds
+  are left, so it wakes about once every 1.5 s instead of 100 times a second. It
+  wakes at once for seeks, pause and speed changes.
+- Automatic syncs wait (an explicit sync, pause and episode change still upload).
+  The first one runs as soon as the screen turns on or playback stops.
+- After 5 s, the CPU clock goes down to `screen_off_mhz` (default 600), only at
+  1.0x because time stretching needs the speed. It uses Onion's `cpuclock` tool
+  in the way Onion's own power saving does (save the clock and governor, set
+  the clock, later `cpuclock <old>` and write the governor back). It is restored
+  when the screen turns on, playback stops or changes speed, and on exit; the
+  saved values are also in `/tmp/podcasts_cpu` so `launch.sh` can restore them if
+  the app is killed. If the audio runs dry at the lower clock, the app goes back
+  to the normal clock and doesn't lower it again that session. Set
+  `screen_off_mhz = 0` to turn this off, or try a higher value if you hear gaps.
+
+The clock and sync parts are not measured on a real device. Compare battery
+drain per hour of screen-off listening before and after.
+
 ## Archive (favourites)
 Add an episode with **X > Add to Archive**, or **START** on the Playing tab.
 Archived episodes show a star, appear in the Archive tab (newest first), stay
@@ -268,6 +307,7 @@ removals stay in the list with `archived: 0`. Other settings are left alone.
 | "login rejected" | Username and password |
 | Feeds fail to load | MinusPod address reachable from the handheld; `BASE_URL` |
 | HTTPS errors | Device date; self-signed certificate (`verify_tls`) |
+| Audio gaps with the screen off | Raise `screen_off_mhz` or set it to 0 |
 | Picture upside down | START > Rotate screen 180 |
 | No sound or app won't open | `App/Podcasts/log.txt` |
 | `Toolchain not found` | `make toolchain` or pass `TC=` |
