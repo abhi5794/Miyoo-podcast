@@ -16,7 +16,9 @@
 #include "app.h"
 
 #define OUT_RATE 48000
-#define RING (OUT_RATE / 2) /* stereo frames, 0.5 s */
+/* Four seconds, so the decoder can work in short bursts and sleep in between
+ * (fewer wake-ups, which saves battery with the screen off). */
+#define RING (OUT_RATE * 4) /* stereo frames */
 #define PREROLL 10
 
 /* ---- output ring buffer, shared with the SDL callback ---- */
@@ -25,6 +27,7 @@ static int16_t ring[RING * 2];
 static int ring_r, ring_n;
 static long long consumed; /* output frames heard since the last rebase */
 static volatile int output_on;
+static volatile int underruns; /* times the output ran dry while playing */
 
 static void audio_cb(void *ud, Uint8 *stream, int len)
 {
@@ -38,6 +41,8 @@ static void audio_cb(void *ud, Uint8 *stream, int len)
             out[i * 2 + 1] = ring[ring_r * 2 + 1];
             ring_r = (ring_r + 1) % RING;
         }
+    if (output_on && i < frames)
+        underruns++;
     pthread_mutex_unlock(&ring_lock);
     memset(out + i * 2, 0, (frames - i) * 4);
 }
@@ -62,10 +67,38 @@ static struct {
     int session_start;
     int saved_pos, sent_pos; /* what we last recorded / queued */
     char message[128];
+    unsigned wake_seq; /* bumped by every control change that needs the decoder now */
 } C;
+static pthread_cond_t wake_cv;
+static volatile unsigned long idle_naps;
 
 static pthread_t thread;
 static volatile int stop_thread;
+
+/* Tell the sleeping decoder something changed. Caller holds ctl. */
+static void wake_locked(void)
+{
+    C.wake_seq++;
+    pthread_cond_broadcast(&wake_cv);
+}
+
+/* Decoder: sleep up to ms, but not if a control change came in since seq
+ * was read (that would be a lost wake-up). */
+static void nap(int ms, unsigned seq)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t.tv_nsec >= 1000000000L) {
+        t.tv_sec++;
+        t.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&ctl);
+    if (C.wake_seq == seq && !stop_thread)
+        pthread_cond_timedwait(&wake_cv, &ctl, &t);
+    pthread_mutex_unlock(&ctl);
+}
 
 static double position_locked(void)
 {
@@ -279,6 +312,7 @@ static void *decode_main(void *arg)
         char uid[UID_LEN];
         memcpy(uid, C.uid, sizeof uid);
         bool paused = C.paused;
+        unsigned seq = C.wake_seq;
         pthread_mutex_unlock(&ctl);
 
         if (g != gen) { /* load another episode */
@@ -291,7 +325,7 @@ static void *decode_main(void *arg)
             last_stat = 0;
             speed = 0; /* forces setup below */
         }
-        if (!*uid) { usleep(30000); continue; }
+        if (!*uid) { nap(500, seq); continue; }
 
         /* what does the library know about the file? */
         pthread_mutex_lock(&G.lock);
@@ -453,10 +487,15 @@ static void *decode_main(void *arg)
             pthread_mutex_lock(&ctl);
             report(PL_PAUSED, "");
             pthread_mutex_unlock(&ctl);
-            usleep(30000);
+            nap(250, seq);
             continue;
         }
-        if (pend_r < pend_n) { usleep(10000); continue; }
+        if (pend_r < pend_n) { /* ring full: sleep until it has drained to half */
+            long long ms = (long long)(queued - RING / 2) * 1000 / OUT_RATE;
+            idle_naps++;
+            nap(ms < 20 ? 20 : ms > 1500 ? 1500 : (int)ms, seq);
+            continue;
+        }
 
         index_to(&s, frame + 2);
         if (frame >= s.count) {
@@ -542,6 +581,10 @@ bool player_init(void)
     want.channels = 2;
     want.samples = 4096;
     want.callback = audio_cb;
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&wake_cv, &ca);
     C.seek_to = -1;
     C.speed = G.speed;
     C.base_speed = G.speed;
@@ -612,6 +655,7 @@ static void load(const char *uid, double start, bool paused)
     C.base_speed = C.speed;
     C.dur = 0;
     C.ended = 0;
+    wake_locked();
     C.session_start = (int)start;
     C.saved_pos = C.sent_pos = (int)start;
     report(!*uid ? PL_IDLE : paused ? PL_PAUSED : PL_BUFFERING, "");
@@ -718,6 +762,7 @@ void player_toggle(void)
         C.session_start = 0;
     }
     output_on = !paused;
+    wake_locked();
     pthread_mutex_unlock(&ctl);
     if (paused) {
         save_progress(true);
@@ -741,6 +786,7 @@ void player_seek(double delta)
         if (C.dur > 0 && t > C.dur - 2) t = C.dur > 2 ? C.dur - 2 : 0;
         C.seek_to = t;
         C.seek_wait = false;
+        wake_locked();
     }
     pthread_mutex_unlock(&ctl);
 }
@@ -749,6 +795,7 @@ void player_set_speed(float v)
 {
     pthread_mutex_lock(&ctl);
     C.speed = v;
+    wake_locked();
     pthread_mutex_unlock(&ctl);
     pthread_mutex_lock(&G.lock);
     G.speed = v;
@@ -872,6 +919,12 @@ void player_shutdown(void)
     save_progress(true);
     output_on = 0;
     SDL_CloseAudio();
+    pthread_mutex_lock(&ctl);
     stop_thread = 1;
+    wake_locked();
+    pthread_mutex_unlock(&ctl);
     pthread_join(thread, NULL);
 }
+
+int player_underruns(void) { return underruns; }
+unsigned long player_idle_naps(void) { return idle_naps; }
