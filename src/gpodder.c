@@ -544,7 +544,14 @@ static void *sync_main(void *arg)
         pthread_mutex_lock(&G.lock);
         bool queued = cJSON_GetArraySize(G.pending) > 0;
         pthread_mutex_unlock(&G.lock);
-        if (want_full || (G.cfg.sync_minutes > 0 && last && now - last >= G.cfg.sync_minutes * 60)) {
+        long interval = G.cfg.sync_minutes * 60L;
+#ifdef TEST_HOOKS
+        if (getenv("PP_SYNC_SECONDS"))
+            interval = atol(getenv("PP_SYNC_SECONDS"));
+#endif
+        /* the automatic sync waits while the screen is off and audio is playing:
+         * it keeps Wi-Fi busy for nothing, and runs as soon as that changes */
+        if (want_full || (interval > 0 && last && now - last >= interval && !G.quiet)) {
             busy = 1;
             want_full = 0;
             full_sync();
