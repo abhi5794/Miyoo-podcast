@@ -18,6 +18,7 @@ typedef struct {
     char feed_filter[256];
     int skip_back, skip_forward, max_episodes, sync_minutes;
     int auto_play_next, auto_delete_played, verify_tls, rotate;
+    int screen_off_mhz;    /* CPU clock while playing with the screen off; 0 = leave alone */
 } Config;
 
 typedef enum { DL_NONE = 0, DL_QUEUED, DL_ACTIVE, DL_DONE } DlState;
@@ -59,6 +60,7 @@ typedef struct {
     char last_uid[UID_LEN];
     char status[160];
     volatile int quit;
+    volatile bool quiet;   /* screen off and playing: skip automatic syncs */
     volatile int dirty;    /* state needs saving */
 } App;
 
@@ -143,5 +145,12 @@ void player_set_speed(float s);
 void player_cycle_sleep(void);
 void player_info(PlayerInfo *out);
 void player_tick(void);
+int player_underruns(void);
+unsigned long player_idle_naps(void);
+
+/* power.c */
+bool power_lower_cpu(int mhz);
+void power_restore_cpu(void);
+bool power_is_lowered(void);
 
 #endif
