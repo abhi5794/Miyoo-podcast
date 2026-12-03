@@ -110,6 +110,59 @@ try:
     run("wait 3000\nkey a\nkey x\nkey down\nkey down\nkey down\nkey a\nwait 3000\n")
     check("kept locally without cloud storage",
           "Archive kept on device only" in run.log and any(e["fav"] for f in state()["feeds"] for e in f["episodes"]))
+    # ---- power saving ----
+    stop_mock(mock); mock = start_mock()
+    for n in ("requests.log",):
+        if os.path.exists(f"{work}/{n}"): os.remove(f"{work}/{n}")
+    fresh()
+    fake, gov, clog, cstate = (f"{work}/{n}" for n in ("cpuclock", "governor", "cpuclock.log", "cpustate"))
+    open(fake, "w").write('#!/bin/sh\necho "ARGS:$*" >> "$PP_CPULOG"\n'
+                          'if [ -z "$1" ]; then echo 1200; else echo userspace > "$PP_GOVERNOR"; echo "$1"; fi\n')
+    os.chmod(fake, 0o755)
+    os.environ.update(PP_CPUCLOCK=fake, PP_GOVERNOR=gov, PP_CPULOG=clog, PP_CPUSTATE=cstate)
+    def reset_cpu():
+        open(gov, "w").write("ondemand\n")
+        for p in (clog, cstate):
+            if os.path.exists(p): os.remove(p)
+    def calls(): return [l.strip() for l in open(clog)] if os.path.exists(clog) else []
+    play = "wait 2500\nkey a\nkey a\nwait 6000\n"       # fresh library: open the show, play the first episode
+    resume = "wait 2500\nkey a\nwait 6000\n"            # the app reopens on the last episode, paused
+
+    reset_cpu()
+    i = run(play + "screen off\nwait 7500\ninfo off\nscreen on\nwait 600\ninfo on\n")
+    check("CPU lowered after a while with the screen off", i["off"]["state"] == "2" and i["off"]["cpu_low"] == "1")
+    check("CPU back to normal when the screen turns on", i["on"]["cpu_low"] == "0")
+    check("clock and governor restored", calls() == ["ARGS:", "ARGS:600", "ARGS:1200"] and open(gov).read().strip() == "ondemand")
+    check("saved clock file removed", not os.path.exists(cstate))
+
+    reset_cpu()
+    run(resume + "screen off\nwait 7500\n")  # the app quits with the screen still off
+    check("clock restored when the app quits", calls()[-2:] == ["ARGS:600", "ARGS:1200"] and open(gov).read().strip() == "ondemand")
+
+    reset_cpu()
+    st = state(); st["speed"] = 1.4; json.dump(st, open(f"{work}/data/state.json", "w"))
+    run(resume + "screen off\nwait 7500\n")
+    check("CPU left alone above 1.0x (time stretching needs it)", calls() == [])
+    st = state(); st["speed"] = 1.0; json.dump(st, open(f"{work}/data/state.json", "w"))
+
+    # the decoder sleeps while the ring is full instead of polling
+    i = run(resume + "info n1\nwait 4000\ninfo n2\n")
+    naps = int(i["n2"]["idle_naps"]) - int(i["n1"]["idle_naps"])
+    check("decoder idles in long naps (%d in 4 s)" % naps, i["n2"]["state"] == "2" and naps <= 8)
+
+    # automatic sync waits while the screen is off and audio is playing
+    os.environ["PP_SYNC_SECONDS"] = "2"
+    def count(line):
+        return sum(1 for l in open(f"{work}/requests.log") if l.strip() == line)
+    def syncs(script):
+        open(f"{work}/requests.log", "w").close()
+        run(script)
+        return count("GET /subscriptions/abhi.json")
+    on = syncs("wait 2500\nkey a\nwait 5000\nwait 9000\nwait 2500\n")
+    off = syncs("wait 2500\nkey a\nwait 5000\nscreen off\nwait 9000\nscreen on\nwait 2500\n")
+    del os.environ["PP_SYNC_SECONDS"]
+    check("no automatic sync with the screen off while playing (%d vs %d)" % (off, on), on >= 6 and off <= on - 3)
+    for k in ("PP_CPUCLOCK", "PP_GOVERNOR", "PP_CPULOG", "PP_CPUSTATE"): del os.environ[k]
 finally:
     stop_mock(mock)
 if failures:
