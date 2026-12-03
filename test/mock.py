@@ -33,6 +33,7 @@ class H(BaseHTTPRequestHandler):
         self.send(200, {"timestamp": int(time.time()), "update_urls": []})
     def do_GET(self):
         p = self.path.split("?")[0]; hits[p] = hits.get(p, 0) + 1
+        open(f"{D}/requests.log", "a").write(f"GET {p}\n")
         if p.startswith(("/api/", "/subscriptions/")):
             if self.headers.get("Authorization") != AUTH: return self.send(401)
             if p == "/subscriptions/abhi.json": return self.send(200, [f"{B}/show?key=abc", f"{B}/second"])
