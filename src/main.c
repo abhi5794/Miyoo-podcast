@@ -866,12 +866,43 @@ int main(void)
         /* OnionOS auto-sleep is held off only while we are busy */
         PlayerInfo p;
         player_info(&p);
-        pthread_mutex_lock(&G.lock);
-        bool downloading = false;
-        for (int i = 0; i < G.nfeeds && !downloading; i++)
-            for (int j = 0; j < G.feeds[i]->n && !downloading; j++)
-                downloading = G.feeds[i]->eps[j]->dl == DL_ACTIVE;
-        pthread_mutex_unlock(&G.lock);
+        Uint32 tick = SDL_GetTicks();
+        static bool downloading;
+        static Uint32 last_scan;
+        if (!screen_off || tick - last_scan >= 1000) { /* walking every episode isn't free */
+            last_scan = tick;
+            pthread_mutex_lock(&G.lock);
+            downloading = false;
+            for (int i = 0; i < G.nfeeds && !downloading; i++)
+                for (int j = 0; j < G.feeds[i]->n && !downloading; j++)
+                    downloading = G.feeds[i]->eps[j]->dl == DL_ACTIVE;
+            pthread_mutex_unlock(&G.lock);
+        }
+
+        /* Screen off and playing: let the sync wait, and slow the CPU if that is
+         * safe. Back to normal at once when anything changes. */
+        static Uint32 low_since;
+        static int low_underruns;
+        static bool cpu_blocked;
+        bool playing = p.state == PL_PLAYING;
+        G.quiet = screen_off && playing;
+        bool want_low = G.cfg.screen_off_mhz > 0 && !cpu_blocked && screen_off && playing &&
+                        p.speed > 0.99f && p.speed < 1.01f; /* time stretching needs the speed */
+        if (!want_low) {
+            low_since = 0;
+            power_restore_cpu();
+        } else if (!power_is_lowered()) {
+            if (!low_since)
+                low_since = tick;
+            else if (tick - low_since >= 5000 && power_lower_cpu(G.cfg.screen_off_mhz))
+                low_underruns = player_underruns();
+        } else if (player_underruns() != low_underruns) {
+            /* the audio ran dry at the lower clock: don't do this again this session */
+            power_restore_cpu();
+            cpu_blocked = true;
+            log_msg("power: audio underrun at the lower clock, not lowering it again");
+        }
+
         bool busy = p.state == PL_PLAYING || p.state == PL_BUFFERING || downloading || sync_busy();
         if (busy != awake) {
             awake = busy;
@@ -884,9 +915,11 @@ int main(void)
             render();
             last_draw = now;
         }
-        SDL_Delay(screen_off ? 80 : 25);
+        SDL_Delay(screen_off ? 120 : 25);
     }
 
+    power_restore_cpu();
+    G.quiet = false;
     if (screen_off) set_screen(true);
     fill(0, 0, W, H, 16, 18, 26);
     text(font, 240, 220, 300, WHITE, "Saving...");
