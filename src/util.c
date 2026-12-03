@@ -185,6 +185,7 @@ void config_load(void)
     c->sync_minutes = 15;
     c->auto_play_next = 1;
     c->verify_tls = 1;
+    c->screen_off_mhz = 600;
 
     char path[600], line[600];
     snprintf(path, sizeof path, "%s/config.ini", G.root);
@@ -207,6 +208,7 @@ void config_load(void)
         STR(server); STR(username); STR(password); STR(device); STR(feed_filter);
         INT(skip_back); INT(skip_forward); INT(max_episodes); INT(sync_minutes);
         INT(auto_play_next); INT(auto_delete_played); INT(verify_tls); INT(rotate);
+        INT(screen_off_mhz);
 #undef STR
 #undef INT
     }
