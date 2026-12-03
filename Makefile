@@ -1,5 +1,5 @@
 # Podcasts for Miyoo Mini Plus. See README.md.
-SRC  = src/main.c src/util.c src/store.c src/feed.c src/net.c src/gpodder.c src/player.c third_party/cJSON.c
+SRC  = src/main.c src/util.c src/store.c src/feed.c src/net.c src/gpodder.c src/player.c src/power.c third_party/cJSON.c
 DEPS = $(SRC) src/app.h third_party/cJSON.h third_party/minimp3.h
 WARN = -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-misleading-indentation
 
